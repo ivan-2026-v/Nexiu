@@ -1432,7 +1432,7 @@
     btn.classList.add('active');
     if (name === 'detalle'  && window._chartRows) renderDetalleAsistencia(window._chartRows);
     if (name === 'pipeline' && window._chartRows) renderPipeline(window._chartRows);
-    if (name === 'marketing' && window._chartRows && window._adsRows) renderMarketing(window._chartRows, window._adsRows);
+    if (name === 'marketing' && window._chartRows && window._adsRows) renderMarketing(window._chartRows, window._adsRows, window._adsMonthlyRows);
   }
 
   // ── PIPELINE ACTIVO ──────────────────────────────────────────────────
@@ -2008,7 +2008,7 @@
   // ── FETCH + MAIN ─────────────────────────────────────────────────────
   // ── MARKETING TAB ────────────────────────────────────────────────────
   let _mktRendered = false;
-  function renderMarketing(rows, adsRows) {
+  function renderMarketing(rows, adsRows, adsMonthlyRows) {
     if (_mktRendered) return;
     _mktRendered = true;
 
@@ -2049,9 +2049,24 @@
     adsRows.forEach(r => {
       const w = isoWeek(r.week_start);
       if (w) wkAds[w] = (wkAds[w] || 0) + (+r.amount_spent || 0);
-      const m = (r.week_start || '').slice(0,7);
-      if (m) moAds[m] = (moAds[m] || 0) + (+r.amount_spent || 0);
     });
+
+    // meta_ads_monthly es la fuente autoritativa del gasto mensual: reporta el
+    // mes real. Sumar semanas (el fallback) le asigna cada semana completa al
+    // mes de su lunes, así que una semana a caballo del cambio de mes se carga
+    // entera al mes anterior.
+    const monthlyRows = Array.isArray(adsMonthlyRows) ? adsMonthlyRows : [];
+    if (monthlyRows.length) {
+      monthlyRows.forEach(r => {
+        const m = (r.month || '').slice(0,7);
+        if (m) moAds[m] = (+r.amount_spent || 0);
+      });
+    } else {
+      adsRows.forEach(r => {
+        const m = (r.week_start || '').slice(0,7);
+        if (m) moAds[m] = (moAds[m] || 0) + (+r.amount_spent || 0);
+      });
+    }
 
     // Funnel stats by month
     const moFunnel = {};
@@ -2289,6 +2304,20 @@
     return Array.isArray(data) ? data : [];
   }
 
+  // Gasto mensual a mes real (export mensual de Meta). Sumar semanas asignaba
+  // cada semana entera al mes de su lunes y desviaba los totales hasta +20%.
+  // Si la tabla no existe todavía devuelve [] y renderMarketing cae de vuelta
+  // a la agregación por semanas.
+  async function fetchAdsMonthly() {
+    const headers = { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` };
+    try {
+      const res  = await fetch(`${SUPABASE_URL}/rest/v1/meta_ads_monthly?select=*&order=month.asc`, { headers });
+      if (!res.ok) { console.warn('meta_ads_monthly no disponible:', res.status); return []; }
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch (e) { console.warn('meta_ads_monthly no disponible:', e); return []; }
+  }
+
   async function fetchAll() {
     const PAGE = 1000;
     const COLS = 'id_candidato,candidato,canal,inicio,hora_llegada,asistencia,declina_oferta,razon_declina,entrevistador,entrevista_estandarizada,estado_entrevista,suma_bg,background_check,prueba_manejo,firma_contrato,status_driver,onboarding_dia,asistencia_onboarding,docs_y_didi,synced_at,periodo';
@@ -2315,9 +2344,10 @@
   }
 
   async function main() {
-    const [rows, adsRows] = await Promise.all([fetchAll(), fetchAds()]);
+    const [rows, adsRows, adsMonthlyRows] = await Promise.all([fetchAll(), fetchAds(), fetchAdsMonthly()]);
     window._allRows = rows;
     window._adsRows = adsRows;
+    window._adsMonthlyRows = adsMonthlyRows;
     // Server already filters to Apr 1+; keep client filter as safety net
     window._chartRows = rows.filter(r => (r.inicio || '') >= '2026-04-01');
 
